@@ -1,0 +1,9 @@
+[Unit]
+Description=Check that the login screen starts with the Power Off add-on
+After=greetd.service
+
+[Service]
+ExecStart=/usr/local/libexec/surface-power-check
+
+[Install]
+WantedBy=graphical.target

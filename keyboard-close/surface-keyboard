@@ -1,0 +1,111 @@
+#!/usr/bin/python3 -I
+"""Runs the on-screen keyboard and makes it behave like on other tablets: a tap on an empty area closes it,
+a tap on the text field opens it again. Apps send the keyboard an update when their text field is tapped and nothing
+when an empty area is tapped, so that is what decides. The protocol messages are read from a pipe and never stored."""
+import os, sys, re, socket, subprocess, threading, time, ctypes, signal
+libc = ctypes.CDLL(None); sd = ctypes.CDLL('libsystemd.so.0'); bus = ctypes.c_void_p()
+sd.sd_bus_message_get_member.restype = ctypes.c_char_p
+NAME = (b'sm.puri.OSK0', b'/sm/puri/OSK0', b'sm.puri.OSK0')
+sd.sd_bus_open_user(ctypes.byref(bus))
+def visible():
+    v = ctypes.c_int(0); r = sd.sd_bus_get_property_trivial(bus, *NAME, b'Visible', None, ctypes.c_char(b'b'), ctypes.byref(v))
+    return r >= 0 and bool(v.value)
+def show(on): sd.sd_bus_call_method(bus, *NAME, b'SetVisible', None, None, b'b', ctypes.c_int(on))
+st = {'update': 0.0, 'own': 0.0, 'active': False}
+MSG = re.compile(rb'^\[ *[\d.]+\]')
+def taps():
+    while True:
+        try:
+            s = socket.socket(socket.AF_UNIX); s.connect('/run/surface-tapwatch.sock')
+            down = 0.0; was = False
+            while True:
+                b = s.recv(64)
+                if not b: break
+                if b'D' in b: down = time.monotonic(); was = visible()
+                if b'T' in b:
+                    time.sleep(.25)                                   # give the app time to answer
+                    if st['own'] >= down - .05: continue              # the keyboard itself was touched
+                    if st['update'] >= down:                          # a text field was tapped
+                        if not was and st['active'] and not visible() and not greeter: show(1)
+                    elif was and visible(): show(0)
+        except OSError: pass
+        time.sleep(3)
+SM = b'org.gnome.SessionManager'; START_ID = os.environ.pop('DESKTOP_AUTOSTART_ID', '')
+def session():
+    """Registers with the session manager in place of the keyboard program. That one is restarted on every layout switch,
+    and the session manager would take this for a crash, start a second keyboard and then give up on it."""
+    for _ in range(100):                                          # the shell may start once the keyboard is there
+        if name_taken(): break
+        time.sleep(.03)
+    b = ctypes.c_void_p(); m = ctypes.c_void_p(); path = ctypes.c_char_p()
+    sd.sd_bus_open_user(ctypes.byref(b))
+    if sd.sd_bus_call_method(b, SM, b'/org/gnome/SessionManager', SM, b'RegisterClient', None, ctypes.byref(m), b'ss', b'sm.puri.OSK0', START_ID.encode()) < 0: return
+    sd.sd_bus_message_read(m, b'o', ctypes.byref(path)); path = bytes(path.value); private = SM + b'.ClientPrivate'
+    def on(msg, _d, _e):
+        what = sd.sd_bus_message_get_member(ctypes.c_void_p(msg))
+        if what in (b'QueryEndSession', b'EndSession'):
+            sd.sd_bus_call_method_async(b, None, SM, path, private, b'EndSessionResponse', None, None, b'bs', ctypes.c_int(1), b'')
+        elif what == b'Stop': os.kill(os.getpid(), signal.SIGTERM)
+        return 0
+    cb = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(on)
+    sd.sd_bus_match_signal(b, None, SM, path, private, None, cb, None)
+    while True:
+        n = sd.sd_bus_process(b, None)
+        if n < 0: return
+        if n == 0: sd.sd_bus_wait(b, ctypes.c_uint64(2**64 - 1))
+def name_taken():
+    v = ctypes.c_int(0); return sd.sd_bus_get_property_trivial(bus, *NAME, b'Visible', None, ctypes.c_char(b'b'), ctypes.byref(v)) >= 0
+DATA = '/usr/local/share/surface-look/keyboard/'; RES = '/mobi/phosh/osk-stub/'
+greeter = os.environ.get('USER') == '_greetd' or os.environ.get('XDG_SESSION_CLASS') == 'greeter'
+SAVED = os.path.join(os.environ.get('XDG_STATE_HOME') or os.path.expanduser('~/.local/state'), 'surface-keyboard')
+def load():
+    try: return 'split' if open(SAVED).read().strip() == 'split' else 'normal'
+    except OSError: return 'normal'
+def save(m):
+    try: os.makedirs(os.path.dirname(SAVED), exist_ok=True); open(SAVED, 'w').write(m + '\n')
+    except OSError: pass
+def start(mode):
+    over = [(RES + 'layouts/us.json', 'us.json'), (RES + 'layouts/terminal.json', 'terminal.json'), (RES + 'stylesheet/common.css', 'common.css')]
+    env = dict(os.environ, WAYLAND_DEBUG='client', G_MESSAGES_DEBUG='pos-input-surface',
+               LD_PRELOAD='/usr/local/lib/surface-quick-open.so' if os.path.exists('/usr/local/lib/surface-quick-open.so') else '',
+               G_RESOURCE_OVERLAYS=':'.join(f'{r}={DATA}{mode}/{f}' for r, f in over))
+    return subprocess.Popen(['/usr/bin/phosh-osk-stub', *sys.argv[1:]], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            preexec_fn=lambda: libc.prctl(1, signal.SIGTERM))
+def reopen():                                                     # after a switch, as soon as the keyboard is back
+    for _ in range(40):
+        time.sleep(.05)
+        if visible(): return
+        show(1)
+def locked():                                                     # GetActiveTime: seconds since the screen was locked, 0 if it is not
+    m = ctypes.c_void_p(); v = ctypes.c_int(0)
+    if sd.sd_bus_call_method(bus, b'org.gnome.ScreenSaver', b'/org/gnome/ScreenSaver', b'org.gnome.ScreenSaver', b'GetActiveTime', None, ctypes.byref(m), None) < 0: return False
+    sd.sd_bus_message_read(m, b'u', ctypes.byref(v)); sd.sd_bus_message_unref(m); return bool(v.value)
+def switch(*a): st['switch'] = True; p.terminate()
+mode = 'normal' if greeter else load(); p = start(mode); quitting = False
+def quit(*a):
+    global quitting
+    quitting = True; p.terminate()
+signal.signal(signal.SIGTERM, quit)
+if START_ID: threading.Thread(target=session, daemon=True).start()
+threading.Thread(target=taps, daemon=True).start()
+while True:
+    for line in p.stdout:
+        if not MSG.match(line):
+            if b"Key: 'KEY_SWITCH' symbol" in line: switch()      # the switch key: change layout by restarting the keyboard
+            elif b'-DEBUG' not in line and b'KEY_SWITCH' not in line and b'resource overlay' not in line and b'** ' in line:
+                sys.stderr.buffer.write(line); sys.stderr.flush()
+            continue
+        if b' -> ' in line: continue
+        if b'zwp_input_method_v2' in line:
+            if b'.done(' in line: st['update'] = time.monotonic()
+            elif b'.activate(' in line: st['active'] = True
+            elif b'.deactivate(' in line: st['active'] = False
+        elif b'.down(' in line or b'wl_pointer' in line and b'.button(' in line: st['own'] = time.monotonic()
+    code = p.wait()
+    if quitting or not st.pop('switch', False): sys.exit(max(code, 0))
+    mode = 'normal' if mode == 'split' else 'split'
+    if not greeter: save(mode)
+    st['active'] = False; p = start(mode)
+    # The login and lock screens let go of a keyboard that goes away, and only their own button brings it back. Forcing it open
+    # would hide the number pad with the keyboard stuck behind the screen, so there the number pad simply returns.
+    if not greeter and not locked(): threading.Thread(target=reopen, daemon=True).start()

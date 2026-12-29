@@ -1,0 +1,42 @@
+# secrets and network settings
+*.key
+*.pem
+*.nmconnection
+*.env
+.env*
+id_*
+known_hosts*
+authorized_keys
+interfaces.orig
+shadow*
+
+# logs, backups and test output
+*.log
+*.bak
+*.orig
+*.tmp
+old/
+screenshots/
+
+# system images and checksums
+*.iso
+*.img
+*.img.*
+*.raw
+*.qcow2
+SHA*SUMS*
+
+# built files and caches
+*.so
+*.o
+__pycache__/
+*.pyc
+
+# fonts are not included, see THIRD-PARTY.md
+*.otf
+*.ttf
+
+# editors and the desktop
+.DS_Store
+.vscode/
+.idea/

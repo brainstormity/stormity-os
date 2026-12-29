@@ -1,0 +1,75 @@
+#!/usr/bin/python3 -I
+"""A PIN for the login screen and the lock screen of this device only. The account password always keeps working.
+  surface-pin            set, change or remove your PIN
+  surface-pin pam        called by PAM (pam_exec) with the typed text on stdin; exit code 0 = right PIN
+  surface-pin serve      the root side, started by surface-pin.socket for each question
+Only the root side reads the stored hash. After 5 wrong PINs the PIN is off until the account password was used."""
+import os, sys, json, hashlib, hmac, socket, struct, subprocess, fcntl, pwd
+DIR = '/var/lib/surface-pin'; SOCK = '/run/surface-pin.sock'; TRIES = 5; SHORT, LONG = 4, 12
+
+def digest(pin, salt): return hashlib.scrypt(pin.encode(), salt=salt, n=2**15, r=8, p=1, maxmem=2**26, dklen=32)
+def is_pin(t): return SHORT <= len(t) <= LONG and t.isascii() and t.isdigit()
+
+def write(path, rec):
+    t = path + '.new'; fd = os.open(t, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w') as f: json.dump(rec, f); f.flush(); os.fsync(f.fileno())
+    os.replace(t, path)
+
+def check(user, text):
+    path = os.path.join(DIR, user)
+    if '/' in user or not os.path.isfile(path): return False
+    with open(os.path.join(DIR, '.lock'), 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX); rec = json.load(open(path))
+        if is_pin(text) and rec['wrong'] < TRIES:
+            rec['wrong'] += 1; write(path, rec)                  # counted before it is checked, so pulling the plug gains nothing
+            if hmac.compare_digest(digest(text, bytes.fromhex(rec['salt'])), bytes.fromhex(rec['hash'])):
+                rec['wrong'] = 0; write(path, rec); return True
+        if rec['wrong']:                                          # the account password makes the PIN usable again
+            if subprocess.run(['/usr/sbin/unix_chkpwd', user, 'nonull'], input=text.encode() + b'\0', stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+                rec['wrong'] = 0; write(path, rec)
+    return False                                                  # the password itself is accepted by PAM's own module, not here
+
+def serve():
+    s = socket.socket(fileno=0); s.settimeout(5)
+    uid = struct.unpack('3i', s.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
+    user, _, text = s.recv(1024).decode().partition('\0')
+    if uid == 0 or pwd.getpwuid(uid).pw_name == user: s.sendall(b'yes' if check(user, text) else b'no')
+
+def pam():
+    text = sys.stdin.buffer.read(1024).split(b'\0')[0]; s = socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect(SOCK)
+    s.sendall(os.environ['PAM_USER'].encode() + b'\0' + text); return 0 if s.recv(8) == b'yes' else 1
+
+def ask(prompt):
+    import termios, tty
+    print(prompt, end='', flush=True); t = ''
+    if not sys.stdin.isatty(): print(); return sys.stdin.readline().strip()
+    old = termios.tcgetattr(0)
+    try:
+        tty.setcbreak(0)
+        while (c := os.read(0, 1)) not in (b'\n', b'\r', b''):
+            if c in (b'\x7f', b'\b'):
+                if t: t = t[:-1]; print('\b \b', end='', flush=True)
+            elif c.isdigit(): t += c.decode(); print('*', end='', flush=True)
+    finally: termios.tcsetattr(0, termios.TCSADRAIN, old); print()
+    return t
+
+def menu():
+    if os.geteuid(): os.execvp('sudo', ['sudo', '/usr/local/bin/surface-pin', *sys.argv[1:]])
+    user = os.environ.get('SUDO_USER') or sys.exit('Run this as yourself, not as root.'); path = os.path.join(DIR, user)
+    has = os.path.exists(path)
+    print(f"\n  Login PIN for {user}: {'on' if has else 'not set'}\n  It works on this device's login and lock screens. Your password keeps working too.\n")
+    while True:
+        a = ask('  New PIN (4 to 12 digits)' + (', or just Enter to remove it: ' if has else ', or just Enter to cancel: '))
+        if not a:
+            if has: os.unlink(path); print('  The PIN is removed.')
+            return
+        if not is_pin(a): print('  Please use 4 to 12 digits.'); continue
+        if ask('  Type it again: ') == a: break
+        print('  Those were different, please try again.')
+    salt = os.urandom(16); write(path, {'salt': salt.hex(), 'hash': digest(a, salt).hex(), 'wrong': 0})
+    print('  Done. Use the new PIN the next time you log in or unlock.')
+
+if __name__ == '__main__':
+    what = sys.argv[1] if len(sys.argv) > 1 else ''
+    try: sys.exit({'pam': pam, 'serve': serve, '': menu, 'app': lambda: (menu(), input('\n  Press Enter to close this window. '), 0)[2]}[what]())
+    except (OSError, KeyError, ValueError, KeyboardInterrupt, EOFError): sys.exit(1)

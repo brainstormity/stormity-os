@@ -1,0 +1,12 @@
+#!/bin/sh
+# Runs once at the first start after installing: if no login screen or session stays up, takes the add-on out again.
+i=0
+while [ $i -lt 45 ]; do
+  for t in $(ps -o etimes= -C phrog,phosh); do
+    [ "$t" -lt 15 ] || { systemctl disable surface-power-check.service; echo "login screen is up, add-on kept"; exit 0; }
+  done
+  i=$((i+1)); sleep 2
+done
+echo "no login screen after 90 seconds, removing the add-on"
+rm -f /etc/systemd/user/mobi.phosh.Shell.service.d/surface-power-off.conf /usr/local/share/applications/mobi.phosh.Phrog.desktop
+systemctl disable surface-power-check.service; systemctl restart greetd.service

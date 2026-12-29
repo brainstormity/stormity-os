@@ -1,0 +1,18 @@
+[Unit]
+Description=Login PIN check
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/local/bin/surface-pin serve
+StandardInput=socket
+StandardOutput=null
+StandardError=journal
+RuntimeMaxSec=10
+ProtectSystem=strict
+ReadWritePaths=/var/lib/surface-pin
+ProtectHome=yes
+PrivateNetwork=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes

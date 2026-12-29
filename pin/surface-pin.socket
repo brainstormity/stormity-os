@@ -1,0 +1,11 @@
+[Unit]
+Description=Login PIN check
+
+[Socket]
+ListenStream=/run/surface-pin.sock
+SocketMode=0666
+Accept=yes
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target

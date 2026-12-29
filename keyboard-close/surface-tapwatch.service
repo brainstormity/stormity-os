@@ -1,0 +1,19 @@
+[Unit]
+Description=Tell the on-screen keyboard when the screen is tapped
+Before=greetd.service
+
+[Service]
+ExecStart=/usr/local/libexec/surface-tapwatch
+Restart=always
+RestartSec=2
+ProtectSystem=strict
+ReadWritePaths=/run
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_OVERRIDE
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+MemoryDenyWriteExecute=yes
+
+[Install]
+WantedBy=multi-user.target

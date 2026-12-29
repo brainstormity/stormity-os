@@ -1,0 +1,55 @@
+#!/usr/bin/python3 -I
+"""Tells the on-screen keyboard that the screen was tapped, and nothing else: it sends D (finger or pen down)
+and T (it was a short tap), never a position. Runs as root because only root may read the touch screen."""
+import os, socket, select, struct, time, glob
+EV = struct.Struct('llHHi'); PATH = '/run/surface-tapwatch.sock'
+class Dev:
+    def __init__(s, path):
+        s.fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK); s.path = path; s.down = 0; s.fingers = 0; s.start = {}; s.moved = False
+        n = os.path.basename(path); b = f'/sys/class/input/{n}/device/'
+        import fcntl
+        def absmax(code):
+            buf = fcntl.ioctl(s.fd, 0x80184540 + code, bytes(24)); return struct.unpack('6i', buf)[2] or 1
+        s.max = {0: absmax(0), 1: absmax(1)}
+devs = {}; clients = set()
+def scan():
+    for p in glob.glob('/sys/class/input/event*/device/properties'):
+        path = '/dev/input/' + p.split('/')[4]
+        try:
+            if path in devs or not int(open(p).read().split()[-1], 16) & 2: continue   # 2 = a direct (on-screen) device
+            d = Dev(path); devs[path] = d; ep.register(d.fd, select.EPOLLIN)
+        except OSError: pass
+def drop(d): devs.pop(d.path, None); os.close(d.fd)
+def tell(b):
+    for c in list(clients):
+        try: c.send(b)
+        except OSError: clients.discard(c); c.close()
+def event(d, t, code, val):
+    if t == 1 and code == 330:                         # BTN_TOUCH
+        if val: d.down = time.monotonic(); d.start = {}; d.moved = False; tell(b'D')
+        elif d.down:
+            if time.monotonic() - d.down < .5 and not d.moved: tell(b'T')
+            d.down = 0
+    elif t == 3 and code in (0, 1):                    # ABS_X, ABS_Y: more than 2% of the screen is a swipe
+        if abs(val - d.start.setdefault(code, val)) > d.max[code] * .02: d.moved = True
+    elif t == 3 and code == 47 and val > 0: d.moved = True   # a second finger
+ep = select.epoll()
+nl = socket.socket(socket.AF_NETLINK, socket.SOCK_DGRAM, 15); nl.bind((0, 1)); ep.register(nl.fileno(), select.EPOLLIN)
+if os.path.exists('/run/surface-tapwatch.sock'): os.unlink('/run/surface-tapwatch.sock')
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); srv.bind(PATH); os.chmod(PATH, 0o666); srv.listen(4); ep.register(srv.fileno(), select.EPOLLIN)
+scan()
+while True:
+    for fd, _ in ep.poll():
+        if fd == srv.fileno():
+            c, _a = srv.accept(); c.setblocking(False)
+            if len(clients) < 8: clients.add(c)
+            else: c.close()
+        elif fd == nl.fileno():
+            if b'/input' in nl.recv(8192): time.sleep(.1); scan()
+        else:
+            d = next((x for x in devs.values() if x.fd == fd), None)
+            if not d: continue
+            try: data = os.read(fd, EV.size * 64)
+            except BlockingIOError: continue
+            except OSError: drop(d); continue
+            for i in range(0, len(data) - EV.size + 1, EV.size): event(d, *EV.unpack_from(data, i)[2:])
