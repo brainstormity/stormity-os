@@ -4,6 +4,12 @@ A light, touch-first tablet system for the Surface Pro 3. It is a set of scripts
 into a tablet with a touch login screen, an on-screen keyboard and a small set of apps: Firefox, Files, Terminal and Settings.
 All software comes from Debian.
 
+## Use at your own risk
+
+Stormity OS is an experimental build, made for fun and for trying things out. It comes with no warranty or guarantee of any kind.
+It may not be secure, it may break, and installing it can erase data. Don't rely on it for important or sensitive work, and back
+up your files first.
+
 ## Hardware
 
 Built for one Surface Pro 3 (Intel i5, 4 GB memory, 2160x1440 screen). Other models are untested.
